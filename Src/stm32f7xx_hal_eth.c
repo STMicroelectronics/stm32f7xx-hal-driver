@@ -1177,6 +1177,11 @@ static void ETH_UpdateDescriptor(ETH_HandleTypeDef *heth)
         WRITE_REG(dmarxdesc->DESC2, (uint32_t)buff);
       }
     }
+    else
+    {
+      /* Descriptor was used as a context descriptor, buffer still unused */
+      WRITE_REG(dmarxdesc->DESC2, (uint32_t)dmarxdesc->BackupAddr0);
+    }
 
     if (allocStatus != 0U)
     {
@@ -1755,7 +1760,7 @@ static HAL_StatusTypeDef HAL_ETH_PTP_AddendUpdate(const ETH_HandleTypeDef *heth,
   */
 HAL_StatusTypeDef HAL_ETH_PTP_InsertTxTimestamp(const ETH_HandleTypeDef *heth)
 {
-  ETH_TxDescListTypeDef *dmatxdesclist = &heth->TxDescList;
+  const ETH_TxDescListTypeDef *dmatxdesclist = &heth->TxDescList;
   uint32_t descidx = dmatxdesclist->CurTxDesc;
   ETH_DMADescTypeDef *dmatxdesc = (ETH_DMADescTypeDef *)dmatxdesclist->TxDesc[descidx];
 
@@ -1784,7 +1789,7 @@ HAL_StatusTypeDef HAL_ETH_PTP_InsertTxTimestamp(const ETH_HandleTypeDef *heth)
   */
 HAL_StatusTypeDef HAL_ETH_PTP_GetTxTimestamp(const ETH_HandleTypeDef *heth, ETH_TimeStampTypeDef *timestamp)
 {
-  ETH_TxDescListTypeDef *dmatxdesclist = &heth->TxDescList;
+  const ETH_TxDescListTypeDef *dmatxdesclist = &heth->TxDescList;
   uint32_t idx =       dmatxdesclist->releaseIndex;
   ETH_DMADescTypeDef *dmatxdesc = (ETH_DMADescTypeDef *)dmatxdesclist->TxDesc[idx];
 
@@ -2746,6 +2751,11 @@ static void ETH_FlushTransmitFIFO(ETH_HandleTypeDef *heth)
 
   /* Set the Flush Transmit FIFO bit */
   SET_BIT(heth->Instance->DMAOMR, ETH_DMAOMR_FTF);
+
+  /* Wait until the write operation will be taken into account :
+  at least four TX_CLK/RX_CLK clock cycles */
+  HAL_Delay(ETH_REG_WRITE_DELAY);
+
 }
 
 static void ETH_SetMACConfig(const ETH_HandleTypeDef *heth, const ETH_MACConfigTypeDef *macconf)
@@ -2953,8 +2963,17 @@ static void ETH_DMATxDescListInit(ETH_HandleTypeDef *heth)
     WRITE_REG(dmatxdesc->DESC1, 0x0U);
     WRITE_REG(dmatxdesc->DESC2, 0x0U);
     WRITE_REG(dmatxdesc->DESC3, 0x0U);
+    WRITE_REG(dmatxdesc->DESC4, 0x0U);
+    WRITE_REG(dmatxdesc->DESC5, 0x0U);
+    WRITE_REG(dmatxdesc->DESC6, 0x0U);
+    WRITE_REG(dmatxdesc->DESC7, 0x0U);
+    WRITE_REG(dmatxdesc->BackupAddr0, 0x0U);
+    WRITE_REG(dmatxdesc->BackupAddr1, 0x0U);
 
     WRITE_REG(heth->TxDescList.TxDesc[i], (uint32_t)dmatxdesc);
+
+    /* Clear the entry in the in-use array.  */
+    heth->TxDescList.PacketAddress[i] = NULL;
 
     /* Set Second Address Chained bit */
     SET_BIT(dmatxdesc->DESC0, ETH_DMATXDESC_TCH);
@@ -2973,6 +2992,9 @@ static void ETH_DMATxDescListInit(ETH_HandleTypeDef *heth)
   }
 
   heth->TxDescList.CurTxDesc = 0;
+  heth->TxDescList.CurrentPacketAddress = NULL;
+  heth->TxDescList.BuffersInUse = 0;
+  heth->TxDescList.releaseIndex = 0;
 
   /* Set Transmit Descriptor List Address */
   WRITE_REG(heth->Instance->DMATDLAR, (uint32_t) heth->Init.TxDesc);
@@ -2998,6 +3020,10 @@ static void ETH_DMARxDescListInit(ETH_HandleTypeDef *heth)
     WRITE_REG(dmarxdesc->DESC1, 0x0U);
     WRITE_REG(dmarxdesc->DESC2, 0x0U);
     WRITE_REG(dmarxdesc->DESC3, 0x0U);
+    WRITE_REG(dmarxdesc->DESC4, 0x0U);
+    WRITE_REG(dmarxdesc->DESC5, 0x0U);
+    WRITE_REG(dmarxdesc->DESC6, 0x0U);
+    WRITE_REG(dmarxdesc->DESC7, 0x0U);
     WRITE_REG(dmarxdesc->BackupAddr0, 0x0U);
     WRITE_REG(dmarxdesc->BackupAddr1, 0x0U);
 
@@ -3024,9 +3050,17 @@ static void ETH_DMARxDescListInit(ETH_HandleTypeDef *heth)
 
   WRITE_REG(heth->RxDescList.RxDescIdx, 0U);
   WRITE_REG(heth->RxDescList.RxDescCnt, 0U);
+  WRITE_REG(heth->RxDescList.RxDataLength, 0U);
   WRITE_REG(heth->RxDescList.RxBuildDescIdx, 0U);
   WRITE_REG(heth->RxDescList.RxBuildDescCnt, 0U);
   WRITE_REG(heth->RxDescList.ItMode, 0U);
+  WRITE_REG(heth->RxDescList.pRxLastRxDesc, 0U);
+  heth->RxDescList.pRxStart = NULL;
+  heth->RxDescList.pRxEnd   = NULL;
+
+  /* Initialize timestamp to an invalid value */
+  heth->RxDescList.TimeStamp.TimeStampHigh = UINT32_MAX;
+  heth->RxDescList.TimeStamp.TimeStampLow  = UINT32_MAX;
 
   /* Set Receive Descriptor List Address */
   WRITE_REG(heth->Instance->DMARDLAR, (uint32_t) heth->Init.RxDesc);
